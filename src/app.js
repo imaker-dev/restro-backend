@@ -206,10 +206,13 @@ const startServer = async () => {
     await initializeQueues();
     logger.info('Queues initialized');
 
-    // Initialize Cron Jobs
-    if (config.app.enableCronJobs) {
+    // Initialize Cron Jobs (only on PM2 worker 0 or standalone process to avoid N× duplicate runs)
+    const isPrimaryWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+    if (config.app.enableCronJobs && isPrimaryWorker) {
       initializeCronJobs();
       logger.info('Cron jobs initialized');
+    } else if (config.app.enableCronJobs) {
+      logger.info(`Skipping cron jobs on cluster worker ${process.env.NODE_APP_INSTANCE}`);
     }
 
     // Start HTTP server

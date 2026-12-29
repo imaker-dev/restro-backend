@@ -104,12 +104,17 @@ const cache = {
   async delPattern(pattern) {
     if (!redisAvailable || !redisClient) return;
     try {
-      const keys = await redisClient.keys(`${redisConfig.keyPrefix}${pattern}`);
-      if (keys.length > 0) {
-        const pipeline = redisClient.pipeline();
-        keys.forEach((key) => pipeline.del(key.replace(redisConfig.keyPrefix, '')));
-        await pipeline.exec();
-      }
+      const matchPattern = `${redisConfig.keyPrefix}${pattern}`;
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await redisClient.scan(cursor, 'MATCH', matchPattern, 'COUNT', 200);
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          const pipeline = redisClient.pipeline();
+          keys.forEach((key) => pipeline.del(key.replace(redisConfig.keyPrefix, '')));
+          await pipeline.exec();
+        }
+      } while (cursor !== '0');
     } catch (error) {
       logger.warn('Cache delPattern failed:', error.message);
     }

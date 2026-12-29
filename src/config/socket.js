@@ -196,10 +196,14 @@ const initializeSocket = (server) => {
 
 const setupRedisPubSub = () => {
   if (!isRedisAvailable()) return;
+  // Every cluster worker subscribes to these Redis pub/sub channels, so emit
+  // ONLY to sockets connected to THIS worker (io.local.to). Using io.to() here
+  // with @socket.io/redis-adapter causes N×N broadcast amplification.
+
   // Table updates
   pubsub.subscribe('table:update', (data) => {
-    io.to(`floor:${data.outletId}:${data.floorId}`).emit('table:updated', data);
-    io.to(`outlet:${data.outletId}`).emit('table:updated', data);
+    io.local.to(`floor:${data.outletId}:${data.floorId}`).emit('table:updated', data);
+    io.local.to(`outlet:${data.outletId}`).emit('table:updated', data);
   });
 
   // Table unmerge - broadcast when merged tables are unmerged (manual or after payment)
@@ -208,21 +212,21 @@ const setupRedisPubSub = () => {
     
     // Broadcast to floor room
     if (data.floorId) {
-      io.to(`floor:${data.outletId}:${data.floorId}`).emit('table:unmerged', data);
+      io.local.to(`floor:${data.outletId}:${data.floorId}`).emit('table:unmerged', data);
     }
     
     // Also broadcast to unmerged tables' floors if different
     if (data.unmergedTables) {
       const uniqueFloors = [...new Set(data.unmergedTables.map(t => t.floorId).filter(f => f && f !== data.floorId))];
       uniqueFloors.forEach(floorId => {
-        io.to(`floor:${data.outletId}:${floorId}`).emit('table:unmerged', data);
+        io.local.to(`floor:${data.outletId}:${floorId}`).emit('table:unmerged', data);
       });
     }
     
     // Broadcast to outlet, captain, and cashier
-    io.to(`outlet:${data.outletId}`).emit('table:unmerged', data);
-    io.to(`captain:${data.outletId}`).emit('table:unmerged', data);
-    io.to(`cashier:${data.outletId}`).emit('table:unmerged', data);
+    io.local.to(`outlet:${data.outletId}`).emit('table:unmerged', data);
+    io.local.to(`captain:${data.outletId}`).emit('table:unmerged', data);
+    io.local.to(`cashier:${data.outletId}`).emit('table:unmerged', data);
   });
 
   // Table transfer - broadcast to all relevant rooms for real-time UI update
@@ -231,24 +235,24 @@ const setupRedisPubSub = () => {
     
     // Broadcast to both source and target floors
     if (data.sourceFloorId) {
-      io.to(`floor:${data.outletId}:${data.sourceFloorId}`).emit('table:transferred', data);
+      io.local.to(`floor:${data.outletId}:${data.sourceFloorId}`).emit('table:transferred', data);
     }
     if (data.targetFloorId && data.targetFloorId !== data.sourceFloorId) {
-      io.to(`floor:${data.outletId}:${data.targetFloorId}`).emit('table:transferred', data);
+      io.local.to(`floor:${data.outletId}:${data.targetFloorId}`).emit('table:transferred', data);
     }
     
     // Broadcast to outlet, kitchen, captain, and cashier for POS/KDS updates
-    io.to(`outlet:${data.outletId}`).emit('table:transferred', data);
-    io.to(`kitchen:${data.outletId}`).emit('table:transferred', data);
-    io.to(`captain:${data.outletId}`).emit('table:transferred', data);
-    io.to(`cashier:${data.outletId}`).emit('table:transferred', data);
+    io.local.to(`outlet:${data.outletId}`).emit('table:transferred', data);
+    io.local.to(`kitchen:${data.outletId}`).emit('table:transferred', data);
+    io.local.to(`captain:${data.outletId}`).emit('table:transferred', data);
+    io.local.to(`cashier:${data.outletId}`).emit('table:transferred', data);
   });
 
   // Order updates - broadcast to outlet, captain, and cashier
   pubsub.subscribe('order:update', (data) => {
-    io.to(`outlet:${data.outletId}`).emit('order:updated', data);
-    io.to(`captain:${data.outletId}`).emit('order:updated', data);
-    io.to(`cashier:${data.outletId}`).emit('order:updated', data);
+    io.local.to(`outlet:${data.outletId}`).emit('order:updated', data);
+    io.local.to(`captain:${data.outletId}`).emit('order:updated', data);
+    io.local.to(`cashier:${data.outletId}`).emit('order:updated', data);
   });
 
   // KOT updates - route to specific station, kitchen, captain, and cashier
@@ -260,35 +264,35 @@ const setupRedisPubSub = () => {
     const emittedRooms = [];
     
     // Send to general kitchen room (backward compatibility)
-    io.to(`kitchen:${data.outletId}`).emit('kot:updated', data);
+    io.local.to(`kitchen:${data.outletId}`).emit('kot:updated', data);
     emittedRooms.push(`kitchen:${data.outletId}`);
     
     // Send to specific station room by station_type (main_kitchen, dessert, bar, etc.)
     if (data.station) {
-      io.to(`station:${data.outletId}:${data.station}`).emit('kot:updated', data);
+      io.local.to(`station:${data.outletId}:${data.station}`).emit('kot:updated', data);
       emittedRooms.push(`station:${data.outletId}:${data.station}`);
       
       // Also send to bar room if bar station type (backward compatibility)
       if (data.station === 'bar' || data.station.includes('bar')) {
-        io.to(`bar:${data.outletId}`).emit('kot:updated', data);
+        io.local.to(`bar:${data.outletId}`).emit('kot:updated', data);
         emittedRooms.push(`bar:${data.outletId}`);
       }
     }
     
     // Send to specific station by station_id for precise routing
     if (data.stationId) {
-      io.to(`station_id:${data.outletId}:${data.stationId}`).emit('kot:updated', data);
+      io.local.to(`station_id:${data.outletId}:${data.stationId}`).emit('kot:updated', data);
       emittedRooms.push(`station_id:${data.outletId}:${data.stationId}`);
     }
     
     // Send ALL KOT status updates to captain and cashier for real-time tracking
-    io.to(`captain:${data.outletId}`).emit('kot:updated', data);
-    io.to(`cashier:${data.outletId}`).emit('kot:updated', data);
+    io.local.to(`captain:${data.outletId}`).emit('kot:updated', data);
+    io.local.to(`cashier:${data.outletId}`).emit('kot:updated', data);
     emittedRooms.push(`captain:${data.outletId}`, `cashier:${data.outletId}`);
 
     // Keep backward-compatible item:ready event for captain
     if (data.type === 'kot:item_ready' || data.type === 'kot:ready') {
-      io.to(`captain:${data.outletId}`).emit('item:ready', data);
+      io.local.to(`captain:${data.outletId}`).emit('item:ready', data);
     }
     
     logger.info(`[RedisPubSub] KOT ${kotNum} emitted to rooms: ${emittedRooms.join(', ')}`);
@@ -296,20 +300,20 @@ const setupRedisPubSub = () => {
 
   // Bill status updates - send to captain and cashier
   pubsub.subscribe('bill:status', (data) => {
-    io.to(`captain:${data.outletId}`).emit('bill:status', data);
-    io.to(`cashier:${data.outletId}`).emit('bill:status', data);
-    io.to(`outlet:${data.outletId}`).emit('bill:status', data);
+    io.local.to(`captain:${data.outletId}`).emit('bill:status', data);
+    io.local.to(`cashier:${data.outletId}`).emit('bill:status', data);
+    io.local.to(`outlet:${data.outletId}`).emit('bill:status', data);
   });
 
   // Payment updates - send to cashier and outlet
   pubsub.subscribe('payment:update', (data) => {
-    io.to(`cashier:${data.outletId}`).emit('payment:updated', data);
-    io.to(`outlet:${data.outletId}`).emit('payment:updated', data);
+    io.local.to(`cashier:${data.outletId}`).emit('payment:updated', data);
+    io.local.to(`outlet:${data.outletId}`).emit('payment:updated', data);
   });
 
   // Notification
   pubsub.subscribe('notification', (data) => {
-    io.to(`outlet:${data.outletId}`).emit('notification', data);
+    io.local.to(`outlet:${data.outletId}`).emit('notification', data);
   });
 
   // Shift open - notify floor captains/staff on SAME floor + the cashier who opened it
@@ -317,11 +321,11 @@ const setupRedisPubSub = () => {
     logger.info(`[RedisPubSub] shift:open - outlet: ${data.outletId}, floor: ${data.floorId}, cashier: ${data.cashierName}`);
     // Send to specific floor room (captains/staff on this floor only)
     if (data.floorId) {
-      io.to(`floor:${data.outletId}:${data.floorId}`).emit('shift:opened', data);
+      io.local.to(`floor:${data.outletId}:${data.floorId}`).emit('shift:opened', data);
       logger.info(`[RedisPubSub] shift:opened emitted to floor:${data.outletId}:${data.floorId}`);
     }
     // Also send to cashier room so the opening cashier receives confirmation
-    io.to(`cashier:${data.outletId}`).emit('shift:opened', data);
+    io.local.to(`cashier:${data.outletId}`).emit('shift:opened', data);
     logger.info(`[RedisPubSub] shift:opened emitted to cashier:${data.outletId}`);
   });
 
@@ -330,11 +334,11 @@ const setupRedisPubSub = () => {
     logger.info(`[RedisPubSub] shift:close - outlet: ${data.outletId}, floor: ${data.floorId}, cashier: ${data.cashierName}`);
     // Send to specific floor room (captains/staff on this floor only)
     if (data.floorId) {
-      io.to(`floor:${data.outletId}:${data.floorId}`).emit('shift:closed', data);
+      io.local.to(`floor:${data.outletId}:${data.floorId}`).emit('shift:closed', data);
       logger.info(`[RedisPubSub] shift:closed emitted to floor:${data.outletId}:${data.floorId}`);
     }
     // Also send to cashier room so the closing cashier receives confirmation
-    io.to(`cashier:${data.outletId}`).emit('shift:closed', data);
+    io.local.to(`cashier:${data.outletId}`).emit('shift:closed', data);
     logger.info(`[RedisPubSub] shift:closed emitted to cashier:${data.outletId}`);
   });
 };
