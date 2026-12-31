@@ -616,30 +616,54 @@ const printerService = {
 
   async getNextPendingJob(outletId, station) {
     const pool = getPool();
-    
-    const [jobs] = await pool.query(
-      `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
-       FROM print_jobs pj
-       LEFT JOIN printers p ON pj.printer_id = p.id
-       WHERE pj.outlet_id = ? 
-         AND pj.station = ?
-         AND pj.status = 'pending'
-         AND pj.attempts < pj.max_attempts
-       ORDER BY pj.priority DESC, pj.created_at ASC
-       LIMIT 1`,
-      [outletId, station]
-    );
+    const connection = await pool.getConnection();
 
-    if (jobs[0]) {
-      // Mark as processing
-      await pool.query(
-        `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id = ?`,
-        [jobs[0].id]
+    try {
+      await connection.beginTransaction();
+
+      // Atomic claim with SKIP LOCKED prevents duplicate prints across cluster workers/bridges
+      const [locked] = await connection.query(
+        `SELECT id FROM print_jobs
+         WHERE outlet_id = ?
+           AND station = ?
+           AND status = 'pending'
+           AND attempts < max_attempts
+         ORDER BY priority DESC, created_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED`,
+        [outletId, station]
       );
-      logger.debug(`Bridge poll found job: id=${jobs[0].id}, station=${station}, type=${jobs[0].job_type}, ref=${jobs[0].reference_number}`);
-    }
 
-    return jobs[0] || null;
+      if (!locked[0]) {
+        await connection.commit();
+        return null;
+      }
+
+      await connection.query(
+        `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id = ?`,
+        [locked[0].id]
+      );
+
+      const [jobs] = await connection.query(
+        `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
+         FROM print_jobs pj
+         LEFT JOIN printers p ON pj.printer_id = p.id
+         WHERE pj.id = ?`,
+        [locked[0].id]
+      );
+
+      await connection.commit();
+
+      if (jobs[0]) {
+        logger.debug(`Bridge poll found job: id=${jobs[0].id}, station=${station}, type=${jobs[0].job_type}, ref=${jobs[0].reference_number}`);
+      }
+      return jobs[0] || null;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
   },
 
   /**
@@ -648,63 +672,108 @@ const printerService = {
    */
   async getNextPendingJobAny(outletId) {
     const pool = getPool();
-    
-    const [jobs] = await pool.query(
-      `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
-       FROM print_jobs pj
-       LEFT JOIN printers p ON pj.printer_id = p.id
-       WHERE pj.outlet_id = ? 
-         AND pj.status = 'pending'
-         AND pj.attempts < pj.max_attempts
-       ORDER BY pj.priority DESC, pj.created_at ASC
-       LIMIT 1`,
-      [outletId]
-    );
+    const connection = await pool.getConnection();
 
-    if (jobs[0]) {
-      // Mark as processing
-      await pool.query(
-        `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id = ?`,
-        [jobs[0].id]
+    try {
+      await connection.beginTransaction();
+
+      const [locked] = await connection.query(
+        `SELECT id FROM print_jobs
+         WHERE outlet_id = ?
+           AND status = 'pending'
+           AND attempts < max_attempts
+         ORDER BY priority DESC, created_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED`,
+        [outletId]
       );
-      logger.debug(`Bridge poll (dynamic) found job: id=${jobs[0].id}, station=${jobs[0].station}, type=${jobs[0].job_type}, ref=${jobs[0].reference_number}`);
-    }
 
-    return jobs[0] || null;
+      if (!locked[0]) {
+        await connection.commit();
+        return null;
+      }
+
+      await connection.query(
+        `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id = ?`,
+        [locked[0].id]
+      );
+
+      const [jobs] = await connection.query(
+        `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
+         FROM print_jobs pj
+         LEFT JOIN printers p ON pj.printer_id = p.id
+         WHERE pj.id = ?`,
+        [locked[0].id]
+      );
+
+      await connection.commit();
+
+      if (jobs[0]) {
+        logger.debug(`Bridge poll (dynamic) found job: id=${jobs[0].id}, station=${jobs[0].station}, type=${jobs[0].job_type}, ref=${jobs[0].reference_number}`);
+      }
+      return jobs[0] || null;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
   },
 
   /**
    * Get a batch of pending jobs for ANY station (long-polling bridge).
-   * Marks all returned jobs as 'processing' atomically.
+   * Marks all returned jobs as 'processing' atomically with SKIP LOCKED.
    * @param {number} outletId
    * @param {number} limit - max jobs to return (default 10)
    */
   async getNextPendingJobsBatch(outletId, limit = 10) {
     const pool = getPool();
+    const connection = await pool.getConnection();
 
-    const [jobs] = await pool.query(
-      `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
-       FROM print_jobs pj
-       LEFT JOIN printers p ON pj.printer_id = p.id
-       WHERE pj.outlet_id = ?
-         AND pj.status = 'pending'
-         AND pj.attempts < pj.max_attempts
-       ORDER BY pj.priority DESC, pj.created_at ASC
-       LIMIT ?`,
-      [outletId, limit]
-    );
+    try {
+      await connection.beginTransaction();
 
-    if (jobs.length === 0) return [];
+      const [locked] = await connection.query(
+        `SELECT id FROM print_jobs
+         WHERE outlet_id = ?
+           AND status = 'pending'
+           AND attempts < max_attempts
+         ORDER BY priority DESC, created_at ASC
+         LIMIT ?
+         FOR UPDATE SKIP LOCKED`,
+        [outletId, limit]
+      );
 
-    // Mark all as processing in one query
-    const ids = jobs.map(j => j.id);
-    await pool.query(
-      `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id IN (?)`,
-      [ids]
-    );
-    logger.debug(`Bridge batch poll: ${jobs.length} jobs for outlet ${outletId} [${ids.join(',')}]`);
+      if (locked.length === 0) {
+        await connection.commit();
+        return [];
+      }
 
-    return jobs;
+      const ids = locked.map(j => j.id);
+      await connection.query(
+        `UPDATE print_jobs SET status = 'processing', processed_at = NOW(), attempts = attempts + 1 WHERE id IN (?)`,
+        [ids]
+      );
+
+      const [jobs] = await connection.query(
+        `SELECT pj.*, p.name as printer_name, p.ip_address, p.port
+         FROM print_jobs pj
+         LEFT JOIN printers p ON pj.printer_id = p.id
+         WHERE pj.id IN (?)
+         ORDER BY pj.priority DESC, pj.created_at ASC`,
+        [ids]
+      );
+
+      await connection.commit();
+
+      logger.debug(`Bridge batch poll: ${jobs.length} jobs for outlet ${outletId} [${ids.join(',')}]`);
+      return jobs;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
   },
 
   async markJobPrinted(jobId, bridgeId = null) {
@@ -734,8 +803,16 @@ const printerService = {
   async markJobFailed(jobId, error, bridgeId = null) {
     const pool = getPool();
 
-    const [job] = await pool.query('SELECT attempts, max_attempts FROM print_jobs WHERE id = ?', [jobId]);
-    
+    const [job] = await pool.query(
+      'SELECT outlet_id, station, job_type, reference_number, attempts, max_attempts FROM print_jobs WHERE id = ?',
+      [jobId]
+    );
+
+    if (!job[0]) {
+      logger.warn(`markJobFailed: Print job ${jobId} not found`);
+      return;
+    }
+
     const newStatus = job[0].attempts >= job[0].max_attempts ? 'failed' : 'pending';
 
     await pool.query(
@@ -753,6 +830,18 @@ const printerService = {
         `UPDATE printer_bridges SET failed_jobs = failed_jobs + 1 WHERE id = ?`,
         [bridgeId]
       );
+    }
+
+    // If requeued for retry, wake waiting bridges immediately across all workers
+    if (newStatus === 'pending') {
+      publishMessage('print:new_job', {
+        outletId: job[0].outlet_id,
+        station: job[0].station,
+        jobId,
+        jobType: job[0].job_type,
+        referenceNumber: job[0].reference_number
+      });
+      printJobNotifier.emit(`outlet:${job[0].outlet_id}`);
     }
   },
 

@@ -311,6 +311,18 @@ const setupRedisPubSub = () => {
     io.local.to(`outlet:${data.outletId}`).emit('payment:updated', data);
   });
 
+  // Print job created - wake up any waiting HTTP long-poll bridge on THIS worker
+  // and notify local Socket.IO clients (fixes 25-30s delay in PM2 cluster mode)
+  pubsub.subscribe('print:new_job', (data) => {
+    try {
+      const { printJobNotifier } = require('../services/printer.service');
+      printJobNotifier.emit(`outlet:${data.outletId}`);
+    } catch (err) {
+      logger.error(`[RedisPubSub] print:new_job notifier error: ${err.message}`);
+    }
+    io.local.to(`outlet:${data.outletId}`).emit('print:new_job', data);
+  });
+
   // Notification
   pubsub.subscribe('notification', (data) => {
     io.local.to(`outlet:${data.outletId}`).emit('notification', data);
