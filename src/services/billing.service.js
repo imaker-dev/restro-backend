@@ -537,18 +537,20 @@ const billingService = {
     const today = new Date();
     const financialYear = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1;
     const fyShort = `${String(financialYear).slice(2)}${String(financialYear + 1).slice(2)}`;
-    
-    // Use MAX to extract highest sequence number to avoid collisions
+    const prefix = `INV/${fyShort}/`;
+
+    // Match the actual financial-year prefix (not calendar YEAR(invoice_date))
+    // so Jan–Mar continues the same FY sequence and uses the (outlet_id, invoice_number) index
     const [result] = await queryRunner.query(
       `SELECT MAX(CAST(SUBSTRING_INDEX(invoice_number, '/', -1) AS UNSIGNED)) as max_seq 
        FROM invoices 
-       WHERE outlet_id = ? AND YEAR(invoice_date) = YEAR(CURDATE())`,
-      [outletId]
+       WHERE outlet_id = ? AND invoice_number LIKE ?`,
+      [outletId, `${prefix}%`]
     );
-    
+
     const nextSeq = (result[0].max_seq || 0) + 1;
     const seq = String(nextSeq).padStart(6, '0');
-    return `INV/${fyShort}/${seq}`;
+    return `${prefix}${seq}`;
   },
 
   // ========================
